@@ -1,0 +1,93 @@
+# GPU Watchdog V6 - Kubernetes CronJob with IRSA
+# Security-hardened: No hardcoded AWS credentials
+
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gpu-watchdog
+  namespace: finops
+spec:
+  schedule: "0 * * * *"  # Every hour
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: gpu-watchdog
+            version: v6
+        spec:
+          serviceAccountName: gpu-watchdog
+          restartPolicy: OnFailure
+          containers:
+          - name: watchdog
+            image: your-registry/gpu-watchdog:6.0
+            imagePullPolicy: IfNotPresent
+            env:
+            # Configuration (non-sensitive)
+            - name: AWS_REGIONS
+              value: "us-east-1,us-west-2"
+            - name: STATE_TABLE_NAME
+              value: "gpu-watchdog-state-123456789012"
+            - name: STATE_BUCKET_NAME
+              value: "gpu-watchdog-cache-123456789012"
+            - name: SLACK_WEBHOOK_SECRET_ARN
+              value: "arn:aws:secretsmanager:us-east-1:123456789012:secret:gpu-watchdog/slack-webhook"
+            - name: AUTO_STOP_ENABLED
+              value: "false"
+            - name: DRY_RUN_MODE
+              value: "true"
+            - name: LOG_LEVEL
+              value: "INFO"
+            - name: OUTPUT_JSON
+              value: "false"
+            # AWS SDK automatically uses IRSA token from ServiceAccount
+            # NO AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY needed
+            - name: AWS_REGION
+              value: "us-east-1"
+            - name: AWS_STS_REGIONAL_ENDPOINTS
+              value: "regional"
+            resources:
+              requests:
+                memory: "512Mi"
+                cpu: "250m"
+              limits:
+                memory: "1Gi"
+                cpu: "500m"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gpu-watchdog
+  namespace: finops
+  annotations:
+    # V6: IRSA - IAM Role for Service Accounts
+    # This annotation tells EKS to inject OIDC token for AWS auth
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/gpu-watchdog-eks-role
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gpu-watchdog
+  namespace: finops
+rules: []  # No K8s permissions needed
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gpu-watchdog
+  namespace: finops
+subjects:
+- kind: ServiceAccount
+  name: gpu-watchdog
+  namespace: finops
+roleRef:
+  kind: Role
+  name: gpu-watchdog
+  apiGroup: rbac.authorization.k8s.io
